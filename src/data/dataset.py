@@ -1,5 +1,5 @@
 import re
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 from datasets import Dataset, load_dataset
 
 SYSTEM_PROMPT = (
@@ -11,7 +11,7 @@ SYSTEM_PROMPT = (
 def extract_gsm8k_components(raw_answer: str) -> Tuple[str, str]:
     """Splits raw GSM8K answer into reasoning text and numerical ground-truth answer."""
     if "####" in raw_answer:
-        parts = raw_answer.split("####")
+        parts = raw_answer.split("####", 1)
         reasoning = parts[0].strip()
         answer = parts[1].strip()
     else:
@@ -25,9 +25,25 @@ def extract_gsm8k_components(raw_answer: str) -> Tuple[str, str]:
     return cleaned_reasoning, cleaned_answer
 
 
+def extract_clean_answer(raw_answer: str) -> str:
+    """Isolates the ground truth number from a raw GSM8K answer."""
+    _, answer = extract_gsm8k_components(raw_answer)
+    return answer
+
+
 def format_xml_response(reasoning: str, answer: str) -> str:
     """Formats reasoning and numerical answer into the system XML contract."""
     return f"<reasoning>\n{reasoning}\n</reasoning>\n<answer>\n{answer}\n</answer>"
+
+
+def ensure_xml_format(text: str) -> str:
+    """Converts CoT reasoning and answers into XML schema if not already tagged."""
+    if "<reasoning>" in text and "<answer>" in text:
+        return text.strip()
+    if "####" in text:
+        r, a = text.split("####", 1)
+        return f"<reasoning>\n{r.strip()}\n</reasoning>\n<answer>\n{a.strip()}\n</answer>"
+    return f"<reasoning>\n{text.strip()}\n</reasoning>\n<answer>\n\n</answer>"
 
 
 def prepare_gsm8k_splits(
@@ -54,16 +70,39 @@ def prepare_gsm8k_splits(
     return sft_ds, grpo_ds, test_ds
 
 
-def format_sft_example(example: Dict[str, str]) -> Dict[str, str]:
+def format_sft_example(example: Dict[str, Any]) -> Dict[str, str]:
     """Prepares conversational input for SFTTrainer."""
     reasoning, answer = extract_gsm8k_components(example["answer"])
     target_output = format_xml_response(reasoning, answer)
-    prompt = f"{SYSTEM_PROMPT}\n\nProblem: {example['question']}"
     return {
-        "prompt": prompt,
-        "completion": target_output,
-        "text": f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
-        f"<|im_start|>user\n{example['question']}<|im_end|>\n"
-        f"<|im_start|>assistant\n{target_output}<|im_end|>",
-        "answer": answer,
+        "text": (
+            f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
+            f"<|im_start|>user\n{example['question']}<|im_end|>\n"
+            f"<|im_start|>assistant\n{target_output}<|im_end|>"
+        )
     }
+
+
+def format_dpo_pair(example: Dict[str, Any]) -> Dict[str, str]:
+    """Formats preference pairs for DPOTrainer."""
+    prompt_text = (
+        f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
+        f"<|im_start|>user\n{example['prompt']}<|im_end|>\n"
+        f"<|im_start|>assistant\n"
+    )
+    return {
+        "prompt": prompt_text,
+        "chosen": ensure_xml_format(example["chosen"]) + "<|im_end|>",
+        "rejected": ensure_xml_format(example["rejected"]) + "<|im_end|>",
+    }
+
+
+def format_grpo_input(example: Dict[str, Any]) -> Dict[str, str]:
+    """Prepares prompts and reference ground-truth numbers for GRPOTrainer."""
+    prompt_text = (
+        f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
+        f"<|im_start|>user\n{example['question']}<|im_end|>\n"
+        f"<|im_start|>assistant\n"
+    )
+    gt = extract_clean_answer(example["answer"])
+    return {"prompt": prompt_text, "answer": gt}
