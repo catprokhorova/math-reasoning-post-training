@@ -111,7 +111,7 @@ Every notebook in `notebooks/` is **fully self-contained** and designed to execu
    - Saves final adapter to `grpo-adapter`.
 5. `notebooks/05_evaluation_benchmark.ipynb`:
    - Runs high-speed batched evaluation (`batch_size=4`, early stopping on `</answer>`).
-   - Evaluates all 5 configurations in ~8–10 minutes and generates the final ablation table.
+   - Evaluates all 5 configurations in ~30 minutes and generates the final ablation table.
 
 ### Adapter Persistence Between Sessions
 
