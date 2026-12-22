@@ -12,7 +12,7 @@ Base Model (Qwen2.5-1.5B)
        ├─────────────────────────────────┐
        ▼                                 ▼
 1. Dynamic Few-Shot RAG          2. SFT + QLoRA (3,000 GSM8K)
-   (BGE-Small + MNRL)               Strict XML tags output
+   (BGE-Small + MNRL)               Strict XML reasoning format
                                          │
                                          ▼
                                  3. DPO Alignment (2,400 kira/math-dpo)
@@ -20,7 +20,7 @@ Base Model (Qwen2.5-1.5B)
                                          │
                                          ▼
                                  4. GRPO / RLVR (2,000 GSM8K)
-                                    Verifiable math rewards (G=4)
+                                    Verifiable rule-based rewards (G=4)
                                          │
                                          ▼
                                  5. High-Speed Benchmark Evaluation
@@ -30,7 +30,7 @@ Base Model (Qwen2.5-1.5B)
 
 ## System Contract (XML Output Structure)
 
-Starting with Stage 2 (SFT), all models follow this format:
+Starting from Stage 2 (SFT), all models are trained to follow a strict XML output schema:
 
 ```xml
 <reasoning>
@@ -45,11 +45,11 @@ Step-by-step mathematical reasoning steps...
 
 ## Verifiable Reward Functions (RLVR)
 
-In Stage 4 (GRPO), policy optimization uses deterministic, rule-based reward functions without training a separate reward model:
+In Stage 4 (GRPO), policy optimization relies on deterministic, rule-based reward functions without training a separate reward model:
 
 1. **Format Reward (+0.5)**: Verifies exact regex compliance: `^<reasoning>.*?</reasoning>\s*<answer>.*?</answer>$`.
-2. **Numeric Reward (+0.5)**: Verifies extracted `<answer>` is parseable as a float.
-3. **Correctness Reward (+2.0)**: Verifies parsed float matches ground truth within `1e-4` tolerance.
+2. **Numeric Reward (+0.5)**: Verifies that the extracted `<answer>` parses as a valid float.
+3. **Correctness Reward (+2.0)**: Verifies that the parsed float matches the ground truth within `1e-4` tolerance.
 
 ---
 
@@ -67,60 +67,60 @@ Evaluation conducted on a held-out test split of `openai/gsm8k` using greedy dec
 
 ---
 
-## Анализ и выводы по каждому этапу пайплайна
+## Stage-by-Stage Analysis and Findings
 
-### 1. Base Model (Zero-shot) — Исходный бейзлайн
-- **Зачем:** Зафиксировать базовые возможности предобученной модели `Qwen2.5-1.5B-Base` до адаптации.
-- **Итог:** Модель решает только **8.0%** задач и упирается в максимальный лимит длины генерации (256 токенов) из-за зацикливания и отсутствия стоп-сигнала.
+### 1. Base Model (Zero-shot) — Baseline
+- **Objective:** Measure zero-shot reasoning capabilities of the unadapted `Qwen2.5-1.5B-Base` model.
+- **Finding:** Achieves only **8.0% Pass@1** accuracy. Without instruction tuning, the model loops repeatedly until hitting the generation limit (256 tokens).
 
-### 2. Trained Retriever (Few-Shot RAG) — Контрастивный ретривер BGE-Small
-- **Зачем:** Научить эмбеддер находить задачи с аналогичной структурой вычислений и подставлять их в качестве Few-Shot примеров без изменения весов генеративной LLM.
-- **Итог:** **Рост Pass@1 более чем в 4 раза (с 8.0% до 34.0%)**. Подстановка всего 2 релевантных решенных примеров радикально улучшает логику расчетов базовой модели. Формат при этом остается неструктурированным (0%), так как модель лишь копирует стиль примеров в свободной форме.
+### 2. Trained Retriever (Few-Shot RAG) — Contrastive BGE-Small
+- **Objective:** Train an embedding model with Multiple Negatives Ranking Loss (MNRL) to retrieve mathematically analogous solved problems for dynamic prompt augmentation, without modifying LLM weights.
+- **Finding:** **Pass@1 increased more than 4x (from 8.0% to 34.0%)**. Prepending just two relevant worked examples provides strong contextual guidance. Format compliance remains 0% because the base model mimics problem solutions in free-form text rather than following the strict XML contract.
 
-### 3. SFT + QLoRA — Обучение синтаксису рассуждений
-- **Зачем:** Научить LLM следовать инструкциям и оформлять рассуждения строго внутри XML-тегов `<reasoning>` и `<answer>`.
-- **Итог:** **100.0% Format Compliance** (целевая планка >95% полностью выполнена) и рост Pass@1 до **54.0%** (+46 п.п. к бейзлайну). Длина рассуждений сократилась почти в 2 раза (до 131.5 токенов), исчез лишний шум.
+### 3. SFT + QLoRA — Reasoning Format Adaptation
+- **Objective:** Train the base LLM on 3,000 GSM8K problems to strictly output step-by-step reasoning within `<reasoning>` and the final number inside `<answer>`.
+- **Finding:** Achieved **100.0% Format Compliance** (exceeding the >95% target) and boosted Pass@1 to **54.0%** (+46 percentage points over baseline). Average completion length dropped from 256 to 131.5 tokens, eliminating conversational chatter.
 
-### 4. DPO Alignment — Выравнивание предпочтений
-- **Зачем:** Протестировать классическое выравнивание предпочтений на парах (chosen, rejected) для подавления арифметических галлюцинаций.
-- **Итог:** Проявление феномена **Alignment Degradation / Format Collapse**: датасет `kira/math-dpo` размыл строгий синтаксис тегов, из-за чего модель потеряла понимание закрывающего тега `</answer>` (Format упал до 8.0%, Pass@1 до 2.0%, длина выросла до 244.4 токенов). Это подтверждает ограниченность DPO для задач точного математического следования контракту.
+### 4. DPO Alignment — Preference Optimization
+- **Objective:** Align the model on pairwise preferences (`chosen` vs. `rejected`) using `kira/math-dpo` to penalize arithmetic errors and truncated steps.
+- **Finding:** Demonstrated the **Alignment Degradation / Format Collapse** phenomenon: heterogeneous output formats in the open preference dataset diluted the strict XML syntax learned during SFT. The model lost its clean stopping behavior (Format dropped to 8.0%, Pass@1 dropped to 2.0%, tokens increased to 244.4). This highlights the brittleness of standard DPO on strict syntax contracts.
 
-### 5. GRPO / RLVR — Reinforcement Learning с проверяемыми наградами
-- **Зачем:** Обучить модель самостоятельно исследовать пространство решений ($G=4$) и подкреплять только математически корректные ответы со строгим соблюдением формата.
-- **Итог:** **Полное восстановление и закрепление модели**: GRPO обучался поверх поврежденного DPO-адаптера и за 80 шагов полностью вернул Format Compliance на **100.0%**, поднял Pass@1 обратно до **54.0%** и стабилизировал длину рассуждений на **133.3 токенах**. Эксперимент наглядно подтверждает преимущество RLVR над DPO при выравнивании reasoning-моделей.
+### 5. GRPO / RLVR — Reinforcement Learning with Verifiable Rewards
+- **Objective:** Optimize the policy directly through group relative advantages ($G=4$) using deterministic mathematical rewards (format, numeric validity, exact numeric match).
+- **Finding:** **Complete policy restoration**: Initialized on top of the degraded DPO adapter, GRPO fully restored Format Compliance to **100.0%**, elevated Pass@1 back to **54.0%**, and stabilized completion length at **133.3 tokens** within just 80 optimization steps. This empirical turnaround demonstrates the superiority of RLVR over DPO for verifiable reasoning tasks.
 
 ---
 
 ## Google Colab Standalone Execution Guide
 
-Каждый ноутбук в папке `notebooks/` **полностью автономен** и готов к запуску на бесплатной видеокарте **NVIDIA Tesla T4 (16 GB VRAM)**.
+Every notebook in `notebooks/` is **fully self-contained** and designed to execute on a **free NVIDIA Tesla T4 GPU (16 GB VRAM)**.
 
-### Порядок запуска
+### Execution Order
 
 1. `notebooks/01_contrastive_retriever.ipynb`:
-   - Обучает ретривер `BAAI/bge-small-en-v1.5` на GSM8K с лоссом `MultipleNegativesRankingLoss`.
-   - Сохраняет модель в `/content/drive/MyDrive/math-reasoning-post-training/retriever-bge`.
+   - Fine-tunes `BAAI/bge-small-en-v1.5` on GSM8K using `MultipleNegativesRankingLoss`.
+   - Saves retriever to `/content/drive/MyDrive/math-reasoning-post-training/retriever-bge`.
 2. `notebooks/02_sft_qlora.ipynb`:
-   - Обучает `Qwen/Qwen2.5-1.5B` в 4-битном QLoRA (NF4, fp16) следованию XML-тегам.
-   - Сохраняет адаптер `sft-adapter`.
+   - Adapts `Qwen/Qwen2.5-1.5B` to the XML schema using 4-bit QLoRA (NF4, fp16).
+   - Saves adapter to `sft-adapter`.
 3. `notebooks/03_dpo_alignment.ipynb`:
-   - Выполняет DPO-выравнивание на базе официального стека Hugging Face `peft` + `trl.DPOTrainer`.
-   - Сохраняет адаптер `dpo-adapter`.
+   - Runs DPO alignment using the stable Hugging Face `peft` + `trl.DPOTrainer` stack.
+   - Saves adapter to `dpo-adapter`.
 4. `notebooks/04_grpo_rlvr.ipynb`:
-   - Обучает политику через Group Relative Policy Optimization ($G=4$, лимит 256 токенов) с 3 проверяемыми наградами.
-   - Сохраняет финальный адаптер `grpo-adapter`.
+   - Runs Group Relative Policy Optimization ($G=4$, 256 max tokens) with verifiable math rewards.
+   - Saves final adapter to `grpo-adapter`.
 5. `notebooks/05_evaluation_benchmark.ipynb`:
-   - Запускает быстрый параллельный бенчмарк (`batch_size=4`, критерий ранней остановки на `</answer>`).
-   - Прогоняет все 5 конфигураций за ~8–10 минут и строит сводную таблицу.
+   - Runs high-speed batched evaluation (`batch_size=4`, early stopping on `</answer>`).
+   - Evaluates all 5 configurations in ~8–10 minutes and generates the final ablation table.
 
-### Сохранение адаптеров между сессиями
+### Adapter Persistence Between Sessions
 
-В начале каждого ноутбука подключается Google Drive:
+Mount Google Drive in the setup cell of each notebook:
 ```python
 from google.colab import drive
 drive.mount('/content/drive')
 ```
-Все адаптеры сохраняются в `/content/drive/MyDrive/math-reasoning-post-training/` и подгружаются последующими этапами.
+Adapters are persisted in `/content/drive/MyDrive/math-reasoning-post-training/` and automatically loaded by subsequent stages.
 
 ---
 
